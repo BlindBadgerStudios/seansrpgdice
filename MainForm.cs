@@ -1,443 +1,620 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
-using System.ComponentModel;
-using System.Data;
 using System.Drawing;
+using System.IO;
 using System.Linq;
 using System.Text;
 using System.Windows.Forms;
-using System.IO;
 
 namespace DiceRoller
 {
     public partial class MainForm : Form
     {
-        /* Creat global vars */
-        private int histIndex;          //track the last formula used
-        private Dice dice;              //dice class to handle rolling and getting results
-        private Color highlight;        //what color to highlight a row
+        private int histIndex;
+        private readonly List<string> formulaHistory;
+        private readonly Dice dice;
+        private bool syncingOneClick;
 
-        /* Startup stuff */
+        private static readonly Color CritSuccessBackColor = Color.FromArgb(218, 245, 218);
+        private static readonly Color CritFailureBackColor = Color.FromArgb(250, 218, 218);
+        private static readonly Color HighDieForeColor = Color.DarkGreen;
+        private static readonly Color LowDieForeColor = Color.Crimson;
+        private static readonly Color DroppedDieForeColor = Color.Gray;
+        private static readonly Color CommentForeColor = Color.SlateGray;
+
         public MainForm()
         {
             InitializeComponent();
-
-            //initialize our global variables
             histIndex = 0;
+            formulaHistory = new List<string>();
             dice = new Dice();
-            highlight = Color.White;
+            syncingOneClick = false;
         }
 
-        /* STUB: check online for updates */
-        private void checkUpdates()
+        private Dictionary<string, string> GetSavedFormulas()
         {
-            //check github site for version number
-            //compare version number with existing version number
-            //if server version is newer than existing version
-            //prompt user to update
-            //if user clicks yes
-            //open site to github release page using System.Diagnostics.Process.Start("URL"); 
-        }
-
-        /* Parse and replace the symbols in the string  with strings using regex */
-        public static double Evaluate(string expression)
-        {
-            return (double)new System.Xml.XPath.XPathDocument
-            (new System.IO.StringReader("<r/>")).CreateNavigator().Evaluate
-            (string.Format("number({0})", new
-            System.Text.RegularExpressions.Regex(@"([\+\-\*])").Replace(expression, " ${1} ").Replace("/", " div ").Replace("%", " mod ")));
-        }
-
-        /* main parsing/calculating function */
-        private string Calculate(string input)
-        {
-            // Initialize variables
-            string label = "";
-            char[] operators = { '+', '*', '/', '(', ')', '-', '%' };
-            int start, end, temp;
-
-            // Remove spaces and change to lowercase to make it easier/more predictable to work with
-            string str = input.ToLower().Replace(" ", "");
-            
-
-
-            // Skip processing if the input is empty
-            if (str.Length == 0)
-            {
-                return "";
-            }
-
-            // Store labels
-            if (input.Contains('='))
-            {
-                //parse out the label into it's own variable
-                label = str.Substring(0, str.IndexOf('='));
-                //remove the label from the string so that the roller functions don't get confused
-                str = str.Substring(str.IndexOf('=') + 1);
-
-                //error check for invalid
-                if (str.Contains('='))
-                {
-                    throw new DiceException("Formula can only contain one '=' character", "Invalid Formula");
-                }
-
-                if (str.Contains(label))
-                {
-                    throw new DiceException("Formula can not reference itself", "Invalid Formula");
-                }
-                //store formula in gridFormulas
-                gridFormulas.Rows.Add(label, str);
-                return "Stored: " + input;
-            }
-
-            // Reset dice for fresh rolls
-            dice.Clear();
-
-            // Parse variables called in the formula
+            Dictionary<string, string> map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < gridFormulas.Rows.Count; i++)
             {
-                //if a variable name exists in the formula and the label is not the same as the value
-                if (str.Contains(gridFormulas.Rows[i].Cells[0].Value.ToString().ToLower()) &&
-                    gridFormulas.Rows[i].Cells[0].Value.ToString().ToLower() != gridFormulas.Rows[i].Cells[1].Value.ToString().ToLower())
+                object keyObj = gridFormulas.Rows[i].Cells[0].Value;
+                object valObj = gridFormulas.Rows[i].Cells[1].Value;
+                if (keyObj != null && valObj != null)
                 {
-                    //replace it with the string stored for that label
-                    str = str.Replace(gridFormulas.Rows[i].Cells[0].Value.ToString(), gridFormulas.Rows[i].Cells[1].Value.ToString());
+                    string key = keyObj.ToString().Trim();
+                    string val = valObj.ToString().Trim();
+                    if (!string.IsNullOrEmpty(key))
+                    {
+                        map[key] = val;
+                    }
                 }
             }
+            return map;
+        }
 
-            string rollme = "";
-
-            // Parse through the input string character by character for dice rolls and process them
-            for (start = 0; start < str.Length; start++)
+        private void UpsertSavedFormula(string label, string formula)
+        {
+            for (int i = 0; i < gridFormulas.Rows.Count; i++)
             {
-                //set the start variable to the 'd' chracter
-                start = str.IndexOf('d', start);
-                //if there's no dice, move on
-                if (start == -1)
+                object keyObj = gridFormulas.Rows[i].Cells[0].Value;
+                if (keyObj != null && string.Equals(keyObj.ToString().Trim(), label, StringComparison.OrdinalIgnoreCase))
                 {
-                    //Exit Loop
-                    break;
+                    gridFormulas.Rows[i].Cells[0].Value = label;
+                    gridFormulas.Rows[i].Cells[1].Value = formula;
+                    return;
                 }
-
-                // To find the beginning of the XdY, move the start variable back until it reaches a non-number
-                for (start--; start >= 0 && !operators.Contains(str[start]); start--)
-                { }
-                // Move start variable forward one to identify the first number
-                start++;
-
-                // Set the end variable to the next operator to define the end of the dice string
-                end = str.IndexOfAny(operators, start);
-
-                // If there isn't any more operators, set it to the end of the string
-                if (end == -1)
-                {
-                    end = str.Length;
-                }
-
-                // Use the end variable to calculate and store the length of the detected dice string
-                end -= start;
-
-                // Store the detected dice string into rollme
-                rollme = str.Substring(start, end);
-
-                // If the Open roll feature is enabled and the dice is a d100, automatically add the open roll operator
-                if (chkOpenRoll.Checked && rollme.Contains("d100"))
-                {
-                    //append the open roll operator
-                    rollme = rollme.Insert(rollme.IndexOf("d100") + 4, "o");
-                }
-
-                // Roll the dice and store the result in temp
-                temp = dice.Roll(rollme);
-
-                // Replace the dice string (XdY) with the result (a number)
-                str = str.Remove(start, end).Insert(start, temp.ToString());
             }
+            gridFormulas.Rows.Add(label, formula);
+        }
 
-            // Copy the input string (which should just be a math string now) into a temporary variable
-            string tempstr = str;
-
-            // Convert subtraction operations into additions of negative numbers for ease of processing
-            for (int i = 1; i < tempstr.Length; i++)
+        private void ExecuteAndAppend(string rawInput, bool recordInFormulaHistory)
+        {
+            try
             {
-                if (tempstr[i] == '-' && tempstr[i - 1] != '*' &&
-                    tempstr[i - 1] != '/' && tempstr[i - 1] != '+' && tempstr[i - 1] != '(')
+                RollOutput result = RollEngine.Execute(rawInput, dice, GetSavedFormulas(), chkOpenRoll.Checked);
+                if (result.IsEmpty)
                 {
-                    tempstr = tempstr.Insert(i++, "+");
+                    return;
+                }
+
+                if (result.IsFormulaStored)
+                {
+                    UpsertSavedFormula(result.StoredLabel, result.StoredFormula);
+                }
+
+                AppendRollToHistory(result);
+
+                if (recordInFormulaHistory)
+                {
+                    formulaHistory.Add(rawInput);
+                    histIndex = formulaHistory.Count;
                 }
             }
-
-            // Check every character of the string for forbidden characters
-            for (int i = 0; i < tempstr.Length; i++)
+            catch (DiceException ex)
             {
-                if (!char.IsDigit(tempstr[i]) && !operators.Contains(tempstr[i]) && !(tempstr[i] == '.'))
-                {
-                    throw new Exception("Invalid formula");
-                }
+                MessageBox.Show(ex.Message, ex.ErrorType);
             }
-
-            // Process n(a) formatted multiplication by inserting an explicit '*'
-            for (int i = 1; i < tempstr.Length - 1; i++)
+            catch (Exception ex)
             {
-                // Detect if there is a number preceding the '(' character
-                if (tempstr[i] == '(' && char.IsDigit(tempstr[i - 1]))
-                {
-                    tempstr = tempstr.Insert(i, "*");
-                }
-                // Detect if there is a number succeeding the ')' character
-                if (tempstr[i] == ')' && char.IsDigit(tempstr[i + 1]))
-                {
-                    tempstr = tempstr.Insert(i + 1, "*");
-                }
+                MessageBox.Show(ex.Message, "Error");
+            }
+        }
+
+        private void AppendSegment(string text, Color foreColor, Color backColor, FontStyle style)
+        {
+            rtbHistory.SelectionStart = rtbHistory.TextLength;
+            rtbHistory.SelectionLength = 0;
+            rtbHistory.SelectionColor = foreColor;
+            rtbHistory.SelectionBackColor = backColor;
+            Font baseFont = rtbHistory.Font;
+            if (baseFont.Style != style)
+            {
+                rtbHistory.SelectionFont = new Font(baseFont, style);
+            }
+            else
+            {
+                rtbHistory.SelectionFont = baseFont;
+            }
+            rtbHistory.AppendText(text);
+        }
+
+        private void ResetHistorySelectionStyle()
+        {
+            rtbHistory.SelectionStart = rtbHistory.TextLength;
+            rtbHistory.SelectionLength = 0;
+            rtbHistory.SelectionColor = rtbHistory.ForeColor;
+            rtbHistory.SelectionBackColor = rtbHistory.BackColor;
+            rtbHistory.SelectionFont = rtbHistory.Font;
+        }
+
+        private void AppendRollToHistory(RollOutput result)
+        {
+            Color defaultFore = rtbHistory.ForeColor;
+            Color defaultBack = rtbHistory.BackColor;
+
+            // Ensure new roll starts cleanly on its own line without mangling inline notes
+            if (rtbHistory.TextLength > 0 && !rtbHistory.Text.EndsWith("\n"))
+            {
+                AppendSegment(Environment.NewLine, defaultFore, defaultBack, FontStyle.Regular);
             }
 
-            // Do math and show your work (run the calculations and get the total, showing the formula and the result)
-            str += " = " + Evaluate(tempstr);
+            if (result.IsCommentOnly)
+            {
+                AppendSegment("# " + result.CommentText + Environment.NewLine, CommentForeColor, defaultBack, FontStyle.Italic);
+                ResetHistorySelectionStyle();
+                rtbHistory.ScrollToCaret();
+                return;
+            }
 
-            // If the highlighting option is enabled, highlight critical successes/failures
+            if (result.IsFormulaStored)
+            {
+                AppendSegment(result.FormatPlainText() + Environment.NewLine, defaultFore, defaultBack, FontStyle.Regular);
+                ResetHistorySelectionStyle();
+                rtbHistory.ScrollToCaret();
+                return;
+            }
+
+            Color lineBack = defaultBack;
             if (chkHighlight.Checked)
             {
-                // Split out the result of multiple rolls
-                string[] results = dice.RollResults.Split(new char[] { ',', '[', ']' });
-
-                // Highlight critical successes in green
-                if ((rollme.Contains('o') && dice.RollCount > 1)
-                    || (results.Contains("20") && input.Contains("d20")))
+                if (result.CritStatus == CritHighlight.CritSuccess)
                 {
-                    highlight = Color.Green;
+                    lineBack = CritSuccessBackColor;
                 }
-                // Highlight critical failures in red if there wasn't already a success in the list of rolls
-                else if ((rollme.Contains("d20") && results.Contains("1"))
-                    || (rollme.Contains("d100o") && (results.Contains("1") || results.Contains("2") || results.Contains("3"))))
+                else if (result.CritStatus == CritHighlight.CritFailure)
                 {
-                    highlight = Color.Red;
+                    lineBack = CritFailureBackColor;
                 }
             }
 
-            // Assemble the final output string to be displayed
-            input += ": " + dice.RollResults + "->" + System.Environment.NewLine + str;
-            return input;
-        }
-
-        //add data to roll history datagridview and highlight if an open roll occured
-        private void addHistory(string input, string orig)
-        {
-            //add string to the main grid
-            gridHistory.Rows.Add(input, orig);
-            //set the background color, changes only if set to something different by another function
-            gridHistory.Rows[gridHistory.Rows.Count - 1].Cells[0].Style.BackColor = highlight;
-            //set the highlight color back to default
-            highlight = Color.White;
-        }
-
-        // Handle enter key to submit the input
-        private void txtInput_OnEnter(object sender, KeyPressEventArgs e)
-        {
-            switch (e.KeyChar)
+            // Formula header
+            AppendSegment(result.FormulaText, defaultFore, lineBack, FontStyle.Bold);
+            if (!string.IsNullOrEmpty(result.CommentText))
             {
-                case (char)13:      //enter key
-                    try
-                    {
-                        string str = Calculate(txtInput.Text);
-                        //do nothing if there is nothing to input
-                        if (str.Length == 0)
-                            break;
-                        //run calculation and add it to display
-                        addHistory(str, txtInput.Text);
-                        //scroll to newly added value
-                        gridHistory.FirstDisplayedScrollingRowIndex = gridHistory.RowCount - 1;
-                        //save this formula for rerolling
-                        histIndex = gridHistory.RowCount - 1;
-                        //clear input
-                        txtInput.Clear();
-                        histIndex = gridHistory.RowCount;
-                        //remove selection highlight to ensure crit successes show through
-                        gridHistory.ClearSelection();
-                    }
-                    catch (DiceException ex)
-                    {
-                        MessageBox.Show(ex.Message, ex.ErrorType);
-                    }
-                    catch (Exception ex)
-                    {
-                        MessageBox.Show(ex.Message);
-                    }
-                    break;
-                default:
-                    break;
+                AppendSegment(" # " + result.CommentText, CommentForeColor, lineBack, FontStyle.Italic);
             }
+            AppendSegment(": ", defaultFore, lineBack, FontStyle.Regular);
+
+            // Individual dice terms with optional high/low highlighting
+            bool highlightHighLow = chkHighlightHighLow.Checked;
+            foreach (DiceTermResult term in result.Terms)
+            {
+                bool canHighlightHighLow = highlightHighLow &&
+                    term.AllRolls.Count > 1 &&
+                    term.AllRolls.Max() != term.AllRolls.Min();
+                int maxVal = canHighlightHighLow ? term.AllRolls.Max() : int.MinValue;
+                int minVal = canHighlightHighLow ? term.AllRolls.Min() : int.MaxValue;
+
+                AppendSegment("[", defaultFore, lineBack, FontStyle.Regular);
+                for (int i = 0; i < term.KeptRolls.Count; i++)
+                {
+                    int val = term.KeptRolls[i];
+                    Color dieColor = defaultFore;
+                    FontStyle dieStyle = FontStyle.Regular;
+                    if (canHighlightHighLow)
+                    {
+                        if (val == maxVal)
+                        {
+                            dieColor = HighDieForeColor;
+                            dieStyle = FontStyle.Bold;
+                        }
+                        else if (val == minVal)
+                        {
+                            dieColor = LowDieForeColor;
+                            dieStyle = FontStyle.Bold;
+                        }
+                    }
+                    AppendSegment(val.ToString(), dieColor, lineBack, dieStyle);
+                    if (i < term.KeptRolls.Count - 1)
+                    {
+                        AppendSegment(",", defaultFore, lineBack, FontStyle.Regular);
+                    }
+                }
+
+                if (term.HasDropped)
+                {
+                    AppendSegment("/", DroppedDieForeColor, lineBack, FontStyle.Regular);
+                    for (int i = 0; i < term.DroppedRolls.Count; i++)
+                    {
+                        int val = term.DroppedRolls[i];
+                        Color dieColor = DroppedDieForeColor;
+                        FontStyle dieStyle = FontStyle.Regular;
+                        if (canHighlightHighLow && val == minVal)
+                        {
+                            dieColor = LowDieForeColor;
+                        }
+                        else if (canHighlightHighLow && val == maxVal)
+                        {
+                            dieColor = HighDieForeColor;
+                        }
+                        AppendSegment(val.ToString(), dieColor, lineBack, dieStyle);
+                        if (i < term.DroppedRolls.Count - 1)
+                        {
+                            AppendSegment(",", DroppedDieForeColor, lineBack, FontStyle.Regular);
+                        }
+                    }
+                }
+
+                AppendSegment("]", defaultFore, lineBack, FontStyle.Regular);
+            }
+
+            // Result summary
+            AppendSegment(" -> ", defaultFore, lineBack, FontStyle.Regular);
+            AppendSegment(result.FormatResultSummary(), defaultFore, lineBack, FontStyle.Bold);
+            AppendSegment(Environment.NewLine, defaultFore, defaultBack, FontStyle.Regular);
+
+            ResetHistorySelectionStyle();
+            rtbHistory.ScrollToCaret();
         }
 
-        //exit the program
-        private void exitToolStripMenuItem_Click(object sender, EventArgs e)
+        // Quick-roll toolbar buttons (1d4, 1d6, 1d8, 1d10, 1d12, 1d20, 1d100)
+        private void QuickRollButton_Click(object sender, EventArgs e)
         {
-            //TODO: Add confirmation dialog to prevent accidental closure
-            this.Close();
-        }
-
-        // Show "about" info
-        private void aboutToolStripMenuItem_Click(object sender, EventArgs e)
-        {
-            // TODO: Convert to another form so we can make the URL clickable with a LinkLabel
-            MessageBox.Show("This program created by Sean Wells and Thomas Wild." + System.Environment.NewLine
-                + "Send feedback to the github repository" + System.Environment.NewLine
-                + "https://github.com/BlindBadgerStudios/seansrpgdice"
-                + System.Environment.NewLine
-                + "Extra Thanks to..." + System.Environment.NewLine
-                + "Aaron Biegalski" + System.Environment.NewLine
-                + "Trevor Hoagland" + System.Environment.NewLine
-                , "About...");
-        }
-
-        // Display instructions on how to use the app (needs improvement)
-        private void instructionsToolStripMenuItem_Click(object sender, EventArgs e)
-        {
-            MessageBox.Show("Calculations are performed in the order it is typed (left to right), each modifier being performed on the whole before it." +
-                System.Environment.NewLine +
-                System.Environment.NewLine +
-                "Input similar to the following examples:" + System.Environment.NewLine +
-                "2d6" + System.Environment.NewLine +
-                "6d6+24-10/2 (modifiers are supported)" + System.Environment.NewLine +
-                "10d4+2d6-5+3/2 (multiple dice sets are supported)" + System.Environment.NewLine +
-                "1d100*1.1 (decimals are supported)" + System.Environment.NewLine +
-                "10d4+(2d6-5)+3/2 (parenthesis sets are supported)" + System.Environment.NewLine +
-                "cha = 18 (labelled saving of formulas are supported)" + System.Environment.NewLine +
-                "1d20+cha (using labels to reference saved formulas are supported)" + System.Environment.NewLine +
-                System.Environment.NewLine +
-                "You may add as many modifiers and dice sets as you wish.", "Instructions");
-        }
-
-        // Clear the roll history
-        private void clearToolStripMenuItem_Click(object sender, EventArgs e)
-        {
-            //TODO: Add a confirmation prompt
-            gridHistory.Rows.Clear();
-        }
-
-        //show the double clicked saved formula
-        private void gridFormulas_CellDoubleClick(object sender, DataGridViewCellEventArgs e)
-        {
-            if (gridFormulas.Rows.Count == 0)
+            ToolStripButton btn = sender as ToolStripButton;
+            if (btn == null || btn.Tag == null)
             {
                 return;
             }
-            txtInput.Text = gridFormulas.SelectedRows[0].Cells[1].Value.ToString();
+            string formula = btn.Tag.ToString();
+            ExecuteAndAppend(formula, true);
             txtInput.Focus();
         }
 
-        //save string to file
-        private void saveTxtFile(string saveType, string text2save)
+        // Handle Enter key to submit the input
+        private void txtInput_OnEnter(object sender, KeyPressEventArgs e)
         {
-            SaveFileDialog sfd = new SaveFileDialog();
-            sfd.DefaultExt = "*.txt";
-            sfd.Title = "Save " + saveType + " File";
-            sfd.FileName = saveType.Replace(" ", "");
-            sfd.Filter = "Txt Files|*.txt|All Files|*.*";
-
-            if (sfd.ShowDialog() == DialogResult.OK)
+            if (e.KeyChar == (char)13)
             {
-                StreamWriter sw = File.CreateText(sfd.FileName);
-                sw.Write(text2save);
-                sw.Close();
+                e.Handled = true;
+                string raw = txtInput.Text;
+                if (string.IsNullOrWhiteSpace(raw))
+                {
+                    return;
+                }
+                ExecuteAndAppend(raw, true);
+                txtInput.Clear();
             }
-            sfd.Dispose();
         }
 
-        //save the roll history to a file
-        private void rollHistoryToolStripMenuItem2_Click(object sender, EventArgs e)
+        private void exitToolStripMenuItem_Click(object sender, EventArgs e)
         {
-            string saveme = "Roll History for: " + System.DateTime.Now + System.Environment.NewLine;
-            for (int i = 0; i < gridHistory.Rows.Count; i++)
+            this.Close();
+        }
+
+        private void aboutToolStripMenuItem_Click(object sender, EventArgs e)
+        {
+            MessageBox.Show(
+                "Sean's RPG Dice Roller" + Environment.NewLine +
+                "Created by Sean Wells and Thomas Wild." + Environment.NewLine +
+                "Send feedback to the GitHub repository:" + Environment.NewLine +
+                "https://github.com/BlindBadgerStudios/seansrpgdice" + Environment.NewLine +
+                Environment.NewLine +
+                "Extra Thanks to..." + Environment.NewLine +
+                "Aaron Biegalski" + Environment.NewLine +
+                "Trevor Hoagland" + Environment.NewLine +
+                "Maurice & Svona (feature ideas, bug reports, and patience!)",
+                "About...");
+        }
+
+        private void instructionsToolStripMenuItem_Click(object sender, EventArgs e)
+        {
+            string helpText =
+                "SEAN'S RPG DICE ROLLER — INSTRUCTIONS & REFERENCE" + Environment.NewLine +
+                "=================================================" + Environment.NewLine + Environment.NewLine +
+                "1. BASIC ROLLS & MATH" + Environment.NewLine +
+                "   Type a formula in the bottom box and press Enter (Up/Down recalls past formulas)." + Environment.NewLine +
+                "   Standard mathematical order of operations and parentheses are supported:" + Environment.NewLine +
+                "     2d6                 Roll two 6-sided dice" + Environment.NewLine +
+                "     6d6+24-10/2         Dice with arithmetic modifiers (+, -, *, /, %)" + Environment.NewLine +
+                "     10d4+2d6-5+3/2      Multiple dice groups in one formula" + Environment.NewLine +
+                "     1d100*1.1           Decimal multipliers" + Environment.NewLine +
+                "     10d4+(2d6-5)+3/2    Parentheses and implicit multiplication like 2(1d6+1)" + Environment.NewLine + Environment.NewLine +
+                "2. DICE MODIFIERS" + Environment.NewLine +
+                "   Modifiers can be combined on a dice term (case-insensitive):" + Environment.NewLine +
+                "     rN   Reroll N and lower (e.g. 1d6r1 rolls 2..6; 2d6r2 rolls 3..6)" + Environment.NewLine +
+                "     khN  Keep highest N dice (e.g. 4d6kh3 -> [4,3,5/2] -> 12/2)" + Environment.NewLine +
+                "     klN  Keep lowest N dice  (e.g. 4d10kl2 -> [6,5/8,7] -> 11/15)" + Environment.NewLine +
+                "     dN   Drop lowest N dice  (e.g. 4d6d1 drops the single lowest die)" + Environment.NewLine +
+                "     o    Open roll on 1d100  (e.g. 1d100o explodes on 90+, threshold rises +1 each roll)" + Environment.NewLine +
+                "   Example combining modifiers: 4d6r1kh3+2 (reroll 1s, keep highest 3, add 2)." + Environment.NewLine + Environment.NewLine +
+                "3. COMMENTS WITH #" + Environment.NewLine +
+                "   Anything after # is treated as a roll comment and ignored by the dice math:" + Environment.NewLine +
+                "     1d20+5 # Perception check" + Environment.NewLine +
+                "     # Round 2 begins   (standalone note line)" + Environment.NewLine + Environment.NewLine +
+                "4. SAVED PRESETS & VARIABLES" + Environment.NewLine +
+                "   Save a formula or stat using '=':" + Environment.NewLine +
+                "     cha = 4" + Environment.NewLine +
+                "     atk = 1d20+cha # Rapier attack" + Environment.NewLine +
+                "   Reference saved variables inside other formulas (e.g. 1d20+cha)." + Environment.NewLine +
+                "   - Double-click a preset to load it into the input box." + Environment.NewLine +
+                "   - Check 'One-click roll presets' (or Campaign Options -> One-Click Presets) to roll" + Environment.NewLine +
+                "     any preset immediately with a single click." + Environment.NewLine +
+                "   - Right-click any preset for Roll Now, Load into Input, or Delete Preset." + Environment.NewLine + Environment.NewLine +
+                "5. QUICK ROLL BAR & HARD RESET" + Environment.NewLine +
+                "   - Use the Quick Roll bar below the menu for instant 1d4, 1d6, 1d8, 1d10, 1d12, 1d20, and 1d100 rolls." + Environment.NewLine +
+                "   - Hard Reset (toolbar or File -> Hard Reset...) clears history, presets, and input and" + Environment.NewLine +
+                "     restores default options (prompts for confirmation if session data exists)." + Environment.NewLine + Environment.NewLine +
+                "6. EDITABLE ROLL HISTORY & SAVING" + Environment.NewLine +
+                "   - Click anywhere in the Roll History box to type freeform session notes directly." + Environment.NewLine +
+                "   - New rolls always append cleanly at the bottom without overwriting your notes." + Environment.NewLine +
+                "   - Save and Load Roll History or Formulas as plain .txt files via File -> Save... / Load...." + Environment.NewLine + Environment.NewLine +
+                "7. CAMPAIGN OPTIONS" + Environment.NewLine +
+                "   - Open Rolls: automatically applies Anima-style exploding open rolls to 1d100." + Environment.NewLine +
+                "   - Highlight Crit Success/Failure: tints Natural 20s / exploding open rolls green and" + Environment.NewLine +
+                "     Natural 1s / open-roll fumbles (1-3) red." + Environment.NewLine +
+                "   - Highlight High/Low Rolls: highlights the highest (green) and lowest (red) die values" + Environment.NewLine +
+                "     when rolling multiple dice at once.";
+
+            using (Form helpForm = new Form())
             {
-                //use newline as a delimeter between records
-                saveme += gridHistory.Rows[i].Cells[0].Value.ToString().Replace(System.Environment.NewLine, "|") + System.Environment.NewLine;
+                helpForm.Text = "Instructions — Sean's RPG Dice Roller";
+                helpForm.Size = new Size(680, 540);
+                helpForm.StartPosition = FormStartPosition.CenterParent;
+                helpForm.MinimizeBox = false;
+
+                TextBox tb = new TextBox
+                {
+                    Multiline = true,
+                    ReadOnly = true,
+                    ScrollBars = ScrollBars.Vertical,
+                    Dock = DockStyle.Fill,
+                    Font = new Font("Consolas", 9.5F),
+                    Text = helpText,
+                    BackColor = SystemColors.Window
+                };
+                tb.SelectionStart = 0;
+                tb.SelectionLength = 0;
+
+                Button btnClose = new Button
+                {
+                    Text = "Close",
+                    DialogResult = DialogResult.OK,
+                    Dock = DockStyle.Bottom,
+                    Height = 32
+                };
+
+                helpForm.Controls.Add(tb);
+                helpForm.Controls.Add(btnClose);
+                helpForm.AcceptButton = btnClose;
+                helpForm.ShowDialog(this);
+            }
+        }
+
+        private void clearToolStripMenuItem_Click(object sender, EventArgs e)
+        {
+            rtbHistory.Clear();
+            formulaHistory.Clear();
+            histIndex = 0;
+        }
+
+        private bool HasNonDefaultState()
+        {
+            return rtbHistory.TextLength > 0
+                || gridFormulas.Rows.Count > 0
+                || !string.IsNullOrEmpty(txtInput.Text)
+                || !chkOpenRoll.Checked
+                || !chkHighlight.Checked
+                || !chkHighlightHighLow.Checked
+                || chkOneClickPresets.Checked;
+        }
+
+        private void hardReset_Click(object sender, EventArgs e)
+        {
+            if (HasNonDefaultState())
+            {
+                DialogResult confirm = MessageBox.Show(
+                    "This will clear all roll history, saved presets, and formula input, and restore all default options.\n\nAre you sure you want to perform a Hard Reset?",
+                    "Confirm Hard Reset",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Warning);
+
+                if (confirm != DialogResult.Yes)
+                {
+                    return;
+                }
             }
 
+            rtbHistory.Clear();
+            formulaHistory.Clear();
+            histIndex = 0;
+            txtInput.Clear();
+            gridFormulas.Rows.Clear();
+            dice.Clear();
+
+            chkOpenRoll.Checked = true;
+            chkHighlight.Checked = true;
+            chkHighlightHighLow.Checked = true;
+            SetOneClickPresets(false);
+            txtInput.Focus();
+        }
+
+        private void SetOneClickPresets(bool enabled)
+        {
+            if (syncingOneClick)
+            {
+                return;
+            }
+            syncingOneClick = true;
+            try
+            {
+                chkOneClickPresets.Checked = enabled;
+                chkOneClickPresetsMenu.Checked = enabled;
+                colFormula.HeaderText = enabled
+                    ? "Saved Presets (Click to roll)"
+                    : "Saved Presets (Double-click)";
+            }
+            finally
+            {
+                syncingOneClick = false;
+            }
+        }
+
+        private void chkOneClickPresets_CheckedChanged(object sender, EventArgs e)
+        {
+            SetOneClickPresets(chkOneClickPresets.Checked);
+        }
+
+        private void chkOneClickPresetsMenu_CheckedChanged(object sender, EventArgs e)
+        {
+            SetOneClickPresets(chkOneClickPresetsMenu.Checked);
+        }
+
+        private void gridFormulas_CellClick(object sender, DataGridViewCellEventArgs e)
+        {
+            if (!chkOneClickPresets.Checked || e.RowIndex < 0 || e.RowIndex >= gridFormulas.Rows.Count)
+            {
+                return;
+            }
+            object valObj = gridFormulas.Rows[e.RowIndex].Cells[1].Value;
+            if (valObj != null)
+            {
+                ExecuteAndAppend(valObj.ToString(), true);
+                txtInput.Focus();
+            }
+        }
+
+        private void gridFormulas_CellDoubleClick(object sender, DataGridViewCellEventArgs e)
+        {
+            if (chkOneClickPresets.Checked || e.RowIndex < 0 || e.RowIndex >= gridFormulas.Rows.Count)
+            {
+                return;
+            }
+            object valObj = gridFormulas.Rows[e.RowIndex].Cells[1].Value;
+            if (valObj != null)
+            {
+                txtInput.Text = valObj.ToString();
+                txtInput.Focus();
+            }
+        }
+
+        private void ctxRollPreset_Click(object sender, EventArgs e)
+        {
+            if (gridFormulas.SelectedRows.Count == 0)
+            {
+                return;
+            }
+            object valObj = gridFormulas.SelectedRows[0].Cells[1].Value;
+            if (valObj != null)
+            {
+                ExecuteAndAppend(valObj.ToString(), true);
+                txtInput.Focus();
+            }
+        }
+
+        private void ctxEditPreset_Click(object sender, EventArgs e)
+        {
+            if (gridFormulas.SelectedRows.Count == 0)
+            {
+                return;
+            }
+            object valObj = gridFormulas.SelectedRows[0].Cells[1].Value;
+            if (valObj != null)
+            {
+                txtInput.Text = valObj.ToString();
+                txtInput.Focus();
+            }
+        }
+
+        private void ctxDeletePreset_Click(object sender, EventArgs e)
+        {
+            if (gridFormulas.SelectedRows.Count == 0)
+            {
+                return;
+            }
+            gridFormulas.Rows.Remove(gridFormulas.SelectedRows[0]);
+        }
+
+        private void saveTxtFile(string saveType, string text2save)
+        {
+            using (SaveFileDialog sfd = new SaveFileDialog())
+            {
+                sfd.DefaultExt = "txt";
+                sfd.Title = "Save " + saveType + " File";
+                sfd.FileName = saveType.Replace(" ", "");
+                sfd.Filter = "Txt Files|*.txt|All Files|*.*";
+
+                if (sfd.ShowDialog() == DialogResult.OK)
+                {
+                    File.WriteAllText(sfd.FileName, text2save, Encoding.UTF8);
+                }
+            }
+        }
+
+        // Save the roll history (including any inline notes) to a text file
+        private void rollHistoryToolStripMenuItem2_Click(object sender, EventArgs e)
+        {
+            string saveme = "Roll History for: " + DateTime.Now + Environment.NewLine + rtbHistory.Text;
             saveTxtFile("Roll History", saveme);
         }
 
-        //save the stored formulas to a file
+        // Save the stored formulas to a text file
         private void rollHistoryToolStripMenuItem1_Click(object sender, EventArgs e)
         {
-            string saveme = "Formulas: " + System.DateTime.Now + System.Environment.NewLine;
+            StringBuilder saveme = new StringBuilder();
+            saveme.AppendLine("Formulas: " + DateTime.Now);
             for (int i = 0; i < gridFormulas.Rows.Count; i++)
             {
-                //use newline as delimeter between records
-                saveme += gridFormulas.Rows[i].Cells[0].Value.ToString() + "," + gridFormulas.Rows[i].Cells[1].Value.ToString() + System.Environment.NewLine;
+                saveme.AppendLine(gridFormulas.Rows[i].Cells[0].Value + "," + gridFormulas.Rows[i].Cells[1].Value);
             }
-
-            saveTxtFile("Formulas", saveme);
+            saveTxtFile("Formulas", saveme.ToString());
         }
 
-        //load data from textfile
         private void loadTxtFile(string openType)
         {
-            List<string> input = new List<string>();
-
-            OpenFileDialog ofd = new OpenFileDialog();
-            ofd.DefaultExt = "*.txt";
-            ofd.Title = "Open File...";
-            ofd.FileName = openType.Replace(" ", "");
-            ofd.Filter = "Txt Files|*.txt|All Files|*.*";
-
-            if (ofd.ShowDialog() == DialogResult.OK)
+            using (OpenFileDialog ofd = new OpenFileDialog())
             {
-                FileStream fs = File.OpenRead(ofd.FileName);
-                StreamReader sr = new StreamReader(fs);
-                input.Add(sr.ReadLine());
-                while (!sr.EndOfStream)
-                {
-                    input.Add(sr.ReadLine());
-                }
-                sr.Close();
+                ofd.DefaultExt = "txt";
+                ofd.Title = "Open File...";
+                ofd.FileName = openType.Replace(" ", "");
+                ofd.Filter = "Txt Files|*.txt|All Files|*.*";
 
-                for (int i = 0; i < input.Count; i++)
+                if (ofd.ShowDialog() != DialogResult.OK)
                 {
-                    //replace "|" with System.Environment.NewLine
-                    input[i] = input[i].Replace("|", System.Environment.NewLine);
+                    return;
                 }
 
+                string[] lines = File.ReadAllLines(ofd.FileName);
+                if (lines.Length == 0)
+                {
+                    throw new DiceException("The selected file is empty", "Invalid File format");
+                }
 
-            }
-
-            //parse input
-            switch (openType)
-            {
-                case "Formulas":
-                    if (!input[0].StartsWith("Formulas:"))
-                    {
-                        throw new DiceException("This file was not created by this program", "Invalid File format");
-                    }
-                    else
-                    {
+                switch (openType)
+                {
+                    case "Formulas":
+                        if (!lines[0].StartsWith("Formulas:"))
+                        {
+                            throw new DiceException("This file was not created by this program", "Invalid File format");
+                        }
                         gridFormulas.Rows.Clear();
-                        input.RemoveAt(0);
-                        foreach (string s in input)
+                        for (int i = 1; i < lines.Length; i++)
                         {
-                            gridFormulas.Rows.Add(s.Substring(0, s.IndexOf(',')), s.Substring(s.IndexOf(',') + 1));
+                            int comma = lines[i].IndexOf(',');
+                            if (comma > 0)
+                            {
+                                gridFormulas.Rows.Add(
+                                    lines[i].Substring(0, comma),
+                                    lines[i].Substring(comma + 1));
+                            }
                         }
-                    }
-                    break;
-                case "Roll History":
-                    if (!input[0].StartsWith("Roll History for:"))
-                    {
-                        throw new DiceException("This file was not created by this program", "Invalid File format");
-                    }
-                    else
-                    {
-                        gridHistory.Rows.Clear();
-                        foreach (string s in input)
+                        break;
+
+                    case "Roll History":
+                        if (!lines[0].StartsWith("Roll History for:"))
                         {
-                            gridHistory.Rows.Add(s);
+                            throw new DiceException("This file was not created by this program", "Invalid File format");
                         }
-                    }
-                    break;
-                default:
-                    break;
+                        StringBuilder sb = new StringBuilder();
+                        for (int i = 0; i < lines.Length; i++)
+                        {
+                            sb.AppendLine(lines[i].Replace("|", Environment.NewLine));
+                        }
+                        rtbHistory.Text = sb.ToString();
+                        ResetHistorySelectionStyle();
+                        break;
+                }
             }
         }
 
-        // Import roll history file
         private void rollHistoryToolStripMenuItem3_Click(object sender, EventArgs e)
         {
             try
@@ -454,7 +631,6 @@ namespace DiceRoller
             }
         }
 
-        // Import formula file
         private void formulasToolStripMenuItem1_Click(object sender, EventArgs e)
         {
             try
@@ -471,24 +647,36 @@ namespace DiceRoller
             }
         }
 
-        // Run this on every keystroke because keypress events don't parse arrow keys -.-
+        // Up/Down arrow formula history recall
         private void txtTest(object sender, PreviewKeyDownEventArgs e)
         {
+            if (formulaHistory.Count == 0)
+            {
+                return;
+            }
+
             if (e.KeyCode == Keys.Up)
             {
                 if (histIndex > 0)
                 {
                     histIndex--;
                 }
-                txtInput.Text = gridHistory.Rows[histIndex].Cells[1].Value.ToString();
+                txtInput.Text = formulaHistory[histIndex];
+                txtInput.SelectionStart = txtInput.Text.Length;
             }
             else if (e.KeyCode == Keys.Down)
             {
-                if (histIndex < gridHistory.RowCount - 1)
+                if (histIndex < formulaHistory.Count - 1)
                 {
                     histIndex++;
+                    txtInput.Text = formulaHistory[histIndex];
+                    txtInput.SelectionStart = txtInput.Text.Length;
                 }
-                txtInput.Text = gridHistory.Rows[histIndex].Cells[1].Value.ToString();
+                else
+                {
+                    histIndex = formulaHistory.Count;
+                    txtInput.Clear();
+                }
             }
         }
     }
